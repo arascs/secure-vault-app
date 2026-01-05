@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Secure Vault App</title>
+    <style>
+        body { font-family: sans-serif; padding: 20px; max-width: 900px; margin: auto; background-color: #f4f6f8; }
+        .container { display: flex; gap: 20px; }
+        .section { background: white; border: 1px solid #ddd; padding: 20px; margin-bottom: 20px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.05); }
+        .left-col { flex: 1; }
+        .right-col { flex: 1; }
+        h2 { margin-top: 0; color: #333; border-bottom: 2px solid #007bff; padding-bottom: 10px; }
+        h3 { color: #555; }
+        input, button { padding: 10px; margin: 5px 0; border: 1px solid #ccc; border-radius: 4px; width: 100%; box-sizing: border-box; }
+        button { background-color: #007bff; color: white; cursor: pointer; font-weight: bold; }
+        button:hover { background-color: #0056b3; }
+        button:disabled { background-color: #ccc; }
+        .log { background: #222; color: #0f0; padding: 15px; border-radius: 5px; height: 200px; overflow-y: scroll; font-family: monospace; font-size: 12px; margin-top: 20px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+        th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+        th { background-color: #f2f2f2; }
+        .status-ok { color: green; font-weight: bold; }
+        .status-err { color: red; font-weight: bold; }
+        .auth-form { max-width: 400px; margin: auto; text-align: center; }
+    </style>
+</head>
+<body>
+
+    <h1 style="text-align: center;">🔐 Secure Vault App</h1>
+
+    <!-- LOGIN / REGISTER SECTION -->
+    <div class="section auth-form" id="loginSection">
+        <h2>Authentication</h2>
+        <input type="text" id="usernameInput" placeholder="Username">
+        <input type="password" id="passwordInput" placeholder="Password">
+        <div style="display: flex; gap: 10px;">
+            <button onclick="app.register()">Register New</button>
+            <button onclick="app.login()" style="background-color: #28a745;">Login</button>
+        </div>
+        <p id="authStatus"></p>
+        <p style="font-size: 0.8em; color: #666;">
+            * Password is used for app login only.<br>
+            * Keys are stored in browser LocalStorage.
+        </p>
+    </div>
+
+    <!-- MAIN APP UI -->
+    <div id="mainApp" style="display:none;">
+        <div style="text-align: right; margin-bottom: 10px;">
+            <button onclick="app.logout()" style="width: auto; background-color: #6c757d;">Logout</button>
+        </div>
+        
+        <div class="container">
+            <!-- LEFT COLUMN -->
+            <div class="left-col">
+                <div class="section">
+                    <h2>2. Vault Management</h2>
+                    <input type="text" id="vaultIdInput" placeholder="Vault ID (e.g., family-vault)">
+                    <div style="display: flex; gap: 5px;">
+                        <button onclick="app.createVault()">Create New</button>
+                        <button onclick="app.loadVault()" style="background-color: #28a745;">Load / Sync</button>
+                    </div>
+                </div>
+
+                <div class="section">
+                    <h2>3. Data Operations</h2>
+                    <h3>Vault: <span id="currentVaultDisplay" style="color:blue">None</span></h3>
+                    
+                    <input type="text" id="domainInput" placeholder="Domain (e.g., facebook.com)">
+                    <input type="password" id="passInput" placeholder="Password">
+                    <button onclick="app.addPassword()">Save Password</button>
+                    <hr>
+                    <input type="text" id="getDomainInput" placeholder="Domain to retrieve">
+                    <button onclick="app.getPassword()" style="background-color: #6c757d;">Get Password</button>
+                    <p>Result: <span id="passResult" class="status-ok"></span></p>
+
+                    <h4>Local Cache</h4>
+                    <button onclick="app.refreshView()" style="font-size: 11px; padding: 5px; width: auto;">Refresh</button>
+                    <table id="passTable">
+                        <thead><tr><th>Domain</th><th>Value</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- RIGHT COLUMN -->
+            <div class="right-col">
+                <div class="section">
+                    <h2>4. Secure Sharing</h2>
+                    <input type="text" id="shareTargetUser" placeholder="Target Username (e.g., bob)">
+                    <button onclick="app.shareVault()">Send Access Key</button>
+                </div>
+
+                <div class="section">
+                    <h2>5. Inbox</h2>
+                    <button onclick="app.checkInbox()" style="background-color: #ffc107; color: #000;">Check Inbox & Import Keys</button>
+                    <p id="inboxStatus"></p>
+                </div>
+
+                <div class="log" id="logArea"></div>
+            </div>
+        </div>
+    </div>
+
+<script>
+// =========================================================
+// 1. CRYPTO HELPERS & LIBS
+// =========================================================
+const SERVER_URL = "http://localhost:3000";
+const { subtle } = window.crypto;
+
+function log(msg) {
+    const el = document.getElementById("logArea");
+    el.innerHTML += `<div><span style="color:#888">[${new Date().toLocaleTimeString()}]</span> ${msg}</div>`;
+    el.scrollTop = el.scrollHeight;
+    console.log(msg);
+}
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+function stringToBuffer(str) { return enc.encode(str); }
+function bufferToString(buf) { return dec.decode(buf); }
+function encodeBuffer(buf) { // Base64
+    let binary = '';
+    const bytes = new Uint8Array(buf);
+    for (let i = 0; i < bytes.byteLength; i++) binary += String.fromCharCode(bytes[i]);
+    return window.btoa(binary);
+}
+function decodeBuffer(base64) { 
+    const binary = window.atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+}
+function getRandomBytes(len) { return window.crypto.getRandomValues(new Uint8Array(len)); }
+
+// AES-GCM
+async function encryptData(dataStr, key, iv) {
+    const encrypted = await subtle.encrypt({ name: "AES-GCM", iv: iv }, key, stringToBuffer(dataStr));
+    return new Uint8Array(encrypted);
+}
+async function decryptData(cipherBuffer, key, iv) {
+    const decrypted = await subtle.decrypt({ name: "AES-GCM", iv: iv }, key, cipherBuffer);
+    return bufferToString(decrypted);
+}
+async function computeChecksum(dataStr) {
+    const hash = await subtle.digest("SHA-256", stringToBuffer(dataStr));
+    return encodeBuffer(hash);
+}
+
+// IDENTITY KEYS
+async function generateSigningKeyPair() {
+    return await subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+}
+async function generateEncryptionKeyPair() {
+    return await subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+}
+async function signWithECDSA(privateKey, dataStr) {
+    const sig = await subtle.sign({ name: "ECDSA", hash: { name: "SHA-256" } }, privateKey, stringToBuffer(dataStr));
+    return encodeBuffer(sig);
+}
+
+// SECURE KEY WRAPPING
+async function encryptAndSignKey(masterKeyBytes, senderSigningPrivateKey, receiverEncryptionPublicKeyRaw) {
+    const signature = await subtle.sign(
+        { name: "ECDSA", hash: { name: "SHA-256" } }, 
+        senderSigningPrivateKey, 
+        masterKeyBytes
+    );
+    const sigLen = signature.byteLength;
+    const payload = new Uint8Array(2 + sigLen + masterKeyBytes.byteLength);
+    payload.set(new Uint8Array(new Uint16Array([sigLen]).buffer), 0);
+    payload.set(new Uint8Array(signature), 2);
+    payload.set(masterKeyBytes, 2 + sigLen);
+
+    const ephemKeyPair = await generateEncryptionKeyPair();
+    const receiverPub = await subtle.importKey("raw", receiverEncryptionPublicKeyRaw, { name: "ECDH", namedCurve: "P-256" }, false, []);
+    const sharedSecret = await subtle.deriveBits({ name: "ECDH", public: receiverPub }, ephemKeyPair.privateKey, 256);
+    const aesKey = await subtle.importKey("raw", sharedSecret, "AES-GCM", false, ["encrypt"]);
+    const iv = getRandomBytes(12);
+    const ciphertext = await subtle.encrypt({ name: "AES-GCM", iv: iv }, aesKey, payload);
+
+    return {
+        ephemPub: new Uint8Array(await subtle.exportKey("raw", ephemKeyPair.publicKey)),
+        iv: iv, ciphertext: new Uint8Array(ciphertext)
+    };
+}
+
+async function decryptAndVerifyKey(packageData, receiverEncryptionPrivateKey, senderSigningPublicKeyRaw) {
+    const { ephemPub, iv, ciphertext } = packageData;
+    const senderEphemPub = await subtle.importKey("raw", ephemPub, { name: "ECDH", namedCurve: "P-256" }, false, []);
+    const sharedSecret = await subtle.deriveBits({ name: "ECDH", public: senderEphemPub }, receiverEncryptionPrivateKey, 256);
+    const aesKey = await subtle.importKey("raw", sharedSecret, "AES-GCM", false, ["decrypt"]);
+    let plaintext;
+    try { plaintext = await subtle.decrypt({ name: "AES-GCM", iv: iv }, aesKey, ciphertext); } 
+    catch(e) { throw new Error("Decryption failed."); }
+    const plaintextBytes = new Uint8Array(plaintext);
+    const sigLen = new Uint16Array(plaintextBytes.slice(0, 2).buffer)[0];
+    const signature = plaintextBytes.slice(2, 2 + sigLen);
+    const masterKey = plaintextBytes.slice(2 + sigLen);
+    
+    const senderSignPub = await subtle.importKey("raw", senderSigningPublicKeyRaw, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+    const isValid = await subtle.verify({ name: "ECDSA", hash: { name: "SHA-256" } }, senderSignPub, signature, masterKey);
+    if (!isValid) throw new Error("Invalid Signature!");
+    return masterKey;
+}
+
+// =========================================================
+// 2. KEYCHAIN CLASS
+// =========================================================
+class Keychain {
+    constructor(aesKey, salt, kvsIv, kvs) {
+        this.data = { salt: encodeBuffer(salt), kvsIv: encodeBuffer(kvsIv) };
+        this.secrets = { aesKey: aesKey, kvs: kvs || {} };
+    }
+    static async initFromKey(masterKeyBytes) {
+        const aesKey = await subtle.importKey("raw", masterKeyBytes, "AES-GCM", false, ["encrypt", "decrypt"]);
+        return new Keychain(aesKey, getRandomBytes(16), getRandomBytes(12), {});
+    }
+    static async loadWithKey(masterKeyBytes, repr, trustedDataCheck) {
+        let parsedRepr = JSON.parse(repr);
+        const salt = decodeBuffer(parsedRepr.salt);
+        const kvsIv = decodeBuffer(parsedRepr.kvsIv);
+        const kvsCipher = decodeBuffer(parsedRepr.kvsCipher);
+        const aesKey = await subtle.importKey("raw", masterKeyBytes, "AES-GCM", false, ["encrypt", "decrypt"]);
+        if (trustedDataCheck) {
+            const computed = await computeChecksum(repr);
+            if (computed !== trustedDataCheck) throw new Error("Integrity check failed");
+        }
+        const jsonStr = await decryptData(kvsCipher, aesKey, kvsIv);
+        return new Keychain(aesKey, salt, kvsIv, JSON.parse(jsonStr));
+    }
+    async dump() {
+        const kvsJson = JSON.stringify(this.secrets.kvs);
+        const kvsIv = decodeBuffer(this.data.kvsIv);
+        const kvsCipher = await encryptData(kvsJson, this.secrets.aesKey, kvsIv);
+        const kvs_placeholder = {};
+        for (const key in this.secrets.kvs) kvs_placeholder[encodeBuffer(stringToBuffer(key))] = true;
+        const reprObj = { salt: this.data.salt, kvsIv: this.data.kvsIv, kvs: kvs_placeholder, kvsCipher: encodeBuffer(kvsCipher) };
+        const repr = JSON.stringify(reprObj);
+        const checksum = await computeChecksum(repr);
+        return [repr, checksum];
+    }
+}
+
+// =========================================================
+// 3. SECURE CLIENT & STORAGE
+// =========================================================
+class SecureClient {
+    constructor() {
+        this.username = null;
+        this.signingKey = null;
+        this.encryptionKey = null;
+        this.vaults = {}; // { vaultId: { masterKey, keychain } }
+        this.trustedUserKeys = {};
+    }
+
+    // --- LOCAL STORAGE HELPERS ---
+    _getLsKey(key) { return `secure_vault_${this.username}_${key}`; }
+
+    // Lưu Master Key của một vault vào LocalStorage
+    async _saveVaultMasterKey(vaultId, masterKeyBytes) {
+        const storedKeys = JSON.parse(localStorage.getItem(this._getLsKey('vault_master_keys')) || '{}');
+        storedKeys[vaultId] = encodeBuffer(masterKeyBytes);
+        localStorage.setItem(this._getLsKey('vault_master_keys'), JSON.stringify(storedKeys));
+    }
+
+    // Tải tất cả Master Keys của user này từ LocalStorage
+    async _loadAllVaultMasterKeys() {
+        const storedKeys = JSON.parse(localStorage.getItem(this._getLsKey('vault_master_keys')) || '{}');
+        for (const vaultId in storedKeys) {
+            const masterKeyBytes = decodeBuffer(storedKeys[vaultId]);
+            this.vaults[vaultId] = { masterKey: masterKeyBytes, keychain: null }; // Chỉ lưu key, chưa load data
+            log(`Loaded Master Key for vault: ${vaultId} from LocalStorage.`);
+        }
+    }
+
+    async saveIdentity() {
+        const signKeyJWK = await subtle.exportKey("jwk", this.signingKey.privateKey);
+        const encKeyJWK = await subtle.exportKey("jwk", this.encryptionKey.privateKey);
+        const identity = { username: this.username, signKey: signKeyJWK, encKey: encKeyJWK };
+        localStorage.setItem(this._getLsKey('identity'), JSON.stringify(identity));
+    }
+
+    async loadIdentity() {
+        const data = localStorage.getItem(this._getLsKey('identity'));
+        if (!data) return false;
+        try {
+            const identity = JSON.parse(data);
+            this.username = identity.username;
+            const signPriv = await subtle.importKey("jwk", identity.signKey, { name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
+            this.signingKey = { privateKey: signPriv, publicKey: null }; // PublicKey will be fetched from server if needed
+            const encPriv = await subtle.importKey("jwk", identity.encKey, { name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+            this.encryptionKey = { privateKey: encPriv, publicKey: null };
+            return true;
+        } catch (e) {
+            console.error("Failed to load keys from LocalStorage", e);
+            localStorage.removeItem(this._getLsKey('identity')); // Corrupted, remove
+            return false;
+        }
+    }
+
+    // --- REGISTRATION ---
+    async register(username, password) {
+        this.username = username;
+        const signPair = await generateSigningKeyPair();
+        const encPair = await generateEncryptionKeyPair();
+        this.signingKey = signPair;
+        this.encryptionKey = encPair;
+
+        const signPubRaw = await subtle.exportKey("raw", this.signingKey.publicKey);
+        const encPubRaw = await subtle.exportKey("raw", this.encryptionKey.publicKey);
+
+        const res = await fetch(`${SERVER_URL}/register`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                username: this.username,
+                password: password,
+                signPub: encodeBuffer(signPubRaw),
+                encPub: encodeBuffer(encPubRaw)
+            })
+        });
+        if (!res.ok) throw new Error(await res.text());
+        await this.saveIdentity(); // Save newly generated keys
+        return await res.json();
+    }
+
+    // --- LOGIN ---
+    async login(username, password) {
+        // 1. Authenticate with Server
+        const res = await fetch(`${SERVER_URL}/login`, {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username, password })
+        });
+        if (!res.ok) throw new Error(await res.text());
+
+        // 2. Load Identity Keys from LocalStorage
+        const loadedIdentity = await this.loadIdentity();
+        if (!loadedIdentity) {
+            throw new Error("Identity Keys not found in this browser. Please Register or use the same browser.");
+        }
+        // 3. Load all known Vault Master Keys from LocalStorage
+        await this._loadAllVaultMasterKeys();
+        
+        return await res.json();
+    }
+
+    async apiCall(method, path, body = {}) {
+        const bodyStr = JSON.stringify(body);
+        const signature = await signWithECDSA(this.signingKey.privateKey, bodyStr);
+        const res = await fetch(`${SERVER_URL}${path}`, {
+            method: method,
+            headers: {
+                "Content-Type": "application/json",
+                "x-username": this.username,
+                "x-signature": signature
+            },
+            body: method === "GET" ? undefined : bodyStr
+        });
+        if (!res.ok) throw new Error(await res.text());
+        return res.json();
+    }
+
+    async getUserKeys(targetUser) {
+        if (this.trustedUserKeys[targetUser]) return this.trustedUserKeys[targetUser];
+        const res = await fetch(`${SERVER_URL}/users/${targetUser}/keys`);
+        if (!res.ok) throw new Error("User key not found");
+        const keys = await res.json();
+        this.trustedUserKeys[targetUser] = {
+            signPub: decodeBuffer(keys.signPub),
+            encPub: decodeBuffer(keys.encPub)
+        };
+        return this.trustedUserKeys[targetUser];
+    }
+
+    async createVault(vaultId) {
+        const masterKey = getRandomBytes(32);
+        const keychain = await Keychain.initFromKey(masterKey);
+        this.vaults[vaultId] = { masterKey, keychain };
+        await this._saveVaultMasterKey(vaultId, masterKey); // Save VMK to LocalStorage
+        await this.syncVault(vaultId);
+        log(`Vault created: ${vaultId}`);
+    }
+
+    async syncVault(vaultId) {
+        const { keychain } = this.vaults[vaultId];
+        const [repr, checksum] = await keychain.dump();
+        await this.apiCall("POST", "/vaults", { vaultId, blob: repr, checksum });
+    }
+
+    async addPassword(vaultId, domain, password) {
+        if (!this.vaults[vaultId] || !this.vaults[vaultId].keychain) await this.loadVault(vaultId);
+        this.vaults[vaultId].keychain.secrets.kvs[domain] = password;
+        await this.syncVault(vaultId);
+        log(`Saved password for ${domain}`);
+    }
+
+    async getPassword(vaultId, domain) {
+        if (!this.vaults[vaultId] || !this.vaults[vaultId].keychain) await this.loadVault(vaultId);
+        let val = this.vaults[vaultId].keychain.secrets.kvs[domain];
+        if (!val) {
+            log(`Cache miss for ${domain}, syncing...`);
+            await this.loadVault(vaultId);
+            val = this.vaults[vaultId].keychain.secrets.kvs[domain];
+        }
+        return val;
+    }
+
+    async loadVault(vaultId) {
+        const res = await fetch(`${SERVER_URL}/vaults/${vaultId}`, { headers: { "x-username": this.username } });
+        if (!res.ok) throw new Error("Cannot fetch vault data");
+        const data = await res.json();
+        if (!this.vaults[vaultId] || !this.vaults[vaultId].masterKey) {
+            throw new Error("Missing Master Key for this vault! Cannot decrypt data.");
+        }
+        const keychain = await Keychain.loadWithKey(this.vaults[vaultId].masterKey, data.blob, data.checksum);
+        this.vaults[vaultId].keychain = keychain;
+        log(`Vault ${vaultId} loaded.`);
+    }
+
+    async shareVault(vaultId, targetUsername) {
+        const { masterKey } = this.vaults[vaultId];
+        const targetKeys = await this.getUserKeys(targetUsername);
+        const securedPackage = await encryptAndSignKey(masterKey, this.signingKey.privateKey, targetKeys.encPub);
+        const messagePayload = {
+            type: "SECURE_KEY_MSG",
+            vaultId: vaultId,
+            sender: this.username,
+            ephemPub: encodeBuffer(securedPackage.ephemPub),
+            iv: encodeBuffer(securedPackage.iv),
+            ciphertext: encodeBuffer(securedPackage.ciphertext)
+        };
+        await this.apiCall("POST", "/messages", { recipient: targetUsername, message: messagePayload });
+        await this.apiCall("POST", `/vaults/${vaultId}/share`, { targetUser: targetUsername });
+        log(`Sent key for ${vaultId} to ${targetUsername}`);
+    }
+
+    async checkInbox() {
+        const res = await fetch(`${SERVER_URL}/messages`, { method: "GET", headers: { "x-username": this.username } });
+        const msgs = await res.json();
+        let count = 0;
+        for (const msg of msgs) {
+            if (msg.type === "SECURE_KEY_MSG") {
+                await this.receiveSharedKey(msg);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    async receiveSharedKey(msg) {
+        const senderKeys = await this.getUserKeys(msg.sender);
+        const masterKey = await decryptAndVerifyKey({
+            ephemPub: decodeBuffer(msg.ephemPub),
+            iv: decodeBuffer(msg.iv),
+            ciphertext: decodeBuffer(msg.ciphertext)
+        }, this.encryptionKey.privateKey, senderKeys.signPub);
+        this.vaults[msg.vaultId] = { masterKey, keychain: null };
+        await this._saveVaultMasterKey(msg.vaultId, masterKey); // Save VMK to LocalStorage
+        log(`Imported Key for ${msg.vaultId} from ${msg.sender}`);
+        await this.loadVault(msg.vaultId);
+    }
+}
+
+// =========================================================
+// 4. UI CONTROLLER
+// =========================================================
+const client = new SecureClient();
+let currentVaultId = "";
+
+const app = {
+    async initializeClientOnLoad() {
+        const username = localStorage.getItem('lastLoggedInUser');
+        if (username) {
+            try {
+                // Thử tải khóa và Master Keys trước
+                client.username = username; // Set username để _getLsKey hoạt động
+                const loadedIdentity = await client.loadIdentity();
+                if (loadedIdentity) {
+                     await client._loadAllVaultMasterKeys(); // Tải tất cả các VMK
+                     app.onAuthSuccess(username, "(Keys Loaded)");
+                     log(`Auto-loaded identity and vault keys for ${username}.`);
+                } else {
+                    log("Identity not found in LocalStorage. Please Login/Register.");
+                    localStorage.removeItem('lastLoggedInUser');
+                }
+            } catch (e) {
+                log("Auto-load failed: " + e.message);
+                localStorage.removeItem('lastLoggedInUser');
+            }
+        }
+    },
+
+    async register() {
+        const u = document.getElementById("usernameInput").value;
+        const p = document.getElementById("passwordInput").value;
+        if (!u || !p) return alert("Enter username and password");
+        try {
+            await client.register(u, p);
+            localStorage.setItem('lastLoggedInUser', u);
+            app.onAuthSuccess(u);
+            log("Registered & Logged in.");
+        } catch(e) { app.onAuthError(e.message); }
+    },
+
+    async login() {
+        const u = document.getElementById("usernameInput").value;
+        const p = document.getElementById("passwordInput").value;
+        if (!u || !p) return alert("Enter username and password");
+        try {
+            await client.login(u, p);
+            localStorage.setItem('lastLoggedInUser', u);
+            app.onAuthSuccess(u);
+            log("Logged in successfully.");
+        } catch(e) { app.onAuthError(e.message); }
+    },
+
+    onAuthSuccess(username, status_msg = "") {
+        document.getElementById("authStatus").innerText = `✅ Logged in: ${username} ${status_msg}`;
+        document.getElementById("authStatus").className = "status-ok";
+        document.getElementById("loginSection").style.display = "none";
+        document.getElementById("mainApp").style.display = "block";
+    },
+
+    onAuthError(msg) {
+        log("Auth Error: " + msg);
+        document.getElementById("authStatus").innerText = msg;
+        document.getElementById("authStatus").className = "status-err";
+    },
+
+    logout() {
+        localStorage.removeItem('lastLoggedInUser');
+        // Không xóa keys/VMKs trong localStorage, chỉ xóa phiên hiện tại.
+        location.reload(); 
+    },
+
+    async createVault() {
+        const vid = document.getElementById("vaultIdInput").value;
+        if (!vid) return alert("Enter Vault ID");
+        try { await client.createVault(vid); currentVaultId = vid; app.refreshView(); } 
+        catch(e) { log("Error: " + e.message); }
+    },
+    async loadVault() {
+        const vid = document.getElementById("vaultIdInput").value;
+        if (!vid) return alert("Enter Vault ID");
+        try { await client.loadVault(vid); currentVaultId = vid; app.refreshView(); } 
+        catch(e) { log("Error: " + e.message); }
+    },
+    async addPassword() {
+        if(!currentVaultId) return alert("Select vault");
+        try { 
+            await client.addPassword(currentVaultId, document.getElementById("domainInput").value, document.getElementById("passInput").value); 
+            app.refreshView(); 
+        } catch(e) { log("Error: " + e.message); }
+    },
+    async getPassword() {
+        if(!currentVaultId) return alert("Select vault");
+        try {
+            const val = await client.getPassword(currentVaultId, document.getElementById("getDomainInput").value);
+            document.getElementById("passResult").innerText = val || "(Not found)";
+        } catch(e) { log("Error: " + e.message); }
+    },
+    async shareVault() {
+        if(!currentVaultId) return alert("Select vault");
+        try { await client.shareVault(currentVaultId, document.getElementById("shareTargetUser").value); alert("Shared!"); } 
+        catch(e) { log("Error: " + e.message); }
+    },
+    async checkInbox() {
+        try { const c = await client.checkInbox(); document.getElementById("inboxStatus").innerText = c > 0 ? `New keys: ${c}` : "Empty"; } 
+        catch(e) { log("Error: " + e.message); }
+    },
+    refreshView() {
+        document.getElementById("currentVaultDisplay").innerText = currentVaultId || "None";
+        const tbody = document.querySelector("#passTable tbody");
+        tbody.innerHTML = "";
+        if (currentVaultId && client.vaults[currentVaultId] && client.vaults[currentVaultId].keychain) {
+            const kvs = client.vaults[currentVaultId].keychain.secrets.kvs;
+            for (let k in kvs) tbody.innerHTML += `<tr><td>${k}</td><td>******</td></tr>`;
+        }
+    }
+};
+
+// Auto-run on page load
+window.onload = app.initializeClientOnLoad;
+</script>
+</body>
+</html>
