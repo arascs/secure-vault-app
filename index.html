@@ -46,6 +46,7 @@
     <!-- MAIN APP UI -->
     <div id="mainApp" style="display:none;">
         <div style="text-align: right; margin-bottom: 10px;">
+            <span style="margin-right: 10px; font-weight: bold; color: #555;">User: <span id="currentUserDisplay"></span></span>
             <button onclick="app.logout()" style="width: auto; background-color: #6c757d;">Logout</button>
         </div>
         
@@ -53,7 +54,7 @@
             <!-- LEFT COLUMN -->
             <div class="left-col">
                 <div class="section">
-                    <h2>2. Vault Management</h2>
+                    <h2>Vault Management</h2>
                     <input type="text" id="vaultIdInput" placeholder="Vault ID (e.g., family-vault)">
                     <div style="display: flex; gap: 5px;">
                         <button onclick="app.createVault()">Create New</button>
@@ -62,7 +63,7 @@
                 </div>
 
                 <div class="section">
-                    <h2>3. Data Operations</h2>
+                    <h2>Data Operations</h2>
                     <h3>Current Vault: <span id="currentVaultDisplay" style="color:blue">None</span></h3>
                     
                     <input type="text" id="domainInput" placeholder="Domain (e.g., facebook.com)">
@@ -85,7 +86,7 @@
             <!-- RIGHT COLUMN -->
             <div class="right-col">
                 <div class="section">
-                    <h2>4. Access Control (Sharing)</h2>
+                    <h2>Access Control (Sharing)</h2>
                     
                     <h3>Share Access</h3>
                     <input type="text" id="shareTargetUser" placeholder="Username (e.g., bob)">
@@ -104,7 +105,7 @@
                 </div>
 
                 <div class="section">
-                    <h2>5. Inbox</h2>
+                    <h2>Inbox</h2>
                     <button onclick="app.checkInbox()" class="btn-warning">Check Inbox (New Keys)</button>
                     <p id="inboxStatus"></p>
                 </div>
@@ -527,6 +528,7 @@ const app = {
         document.getElementById("authStatus").className = "status-ok";
         document.getElementById("loginSection").style.display = "none";
         document.getElementById("mainApp").style.display = "block";
+        document.getElementById("currentUserDisplay").innerText = username;
     },
     onAuthError(msg) {
         document.getElementById("authStatus").innerText = msg;
